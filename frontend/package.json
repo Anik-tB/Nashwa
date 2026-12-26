@@ -10,6 +10,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource-variable/cormorant-garamond": "^6.0.0",
+    "@fontsource-variable/plus-jakarta-sans": "^6.0.0",
+    "@fontsource/hind-siliguri": "^6.0.0",
     "@mynaui/icons-react": "^0.4.2",
     "@supabase/supabase-js": "^2.114.0",
     "@tailwindcss/vite": "^4.2.1",

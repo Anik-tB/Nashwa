@@ -1,343 +1,124 @@
-import express from 'express';
-import { db } from '../../database/connection.js';
-import { supabase, isSupabaseConfigured } from '../../database/supabase.js';
+import { timingSafeEqual } from 'node:crypto'
+import express, { Router } from 'express'
+import { Refused, email, limit, phone, route, text } from '../http.js'
+import { DISTRICTS, dropUnpaid, markPaid, moveOrder, orderView, placeOrder, quote } from '../shop.js'
 
-const router = express.Router();
+const same = (a, b) => {
+  const [x, y] = [Buffer.from(String(a || '')), Buffer.from(String(b || ''))]
+  return x.length > 0 && x.length === y.length && timingSafeEqual(x, y)
+}
 
-// POST /api/orders (Place Order)
-router.post('/', async (req, res) => {
-  try {
-    const {
-      user_id,
-      customer_name,
-      customer_email,
-      customer_phone,
-      address,
-      city,
-      items,
-      total_amount,
-      packaging_type,
-      gift_note,
-      payment_method
-    } = req.body;
+export default function orderRoutes({ db, config, auth, mail, gateway }) {
+  const router = Router()
+  const linkOf = (order) => `/?order=${order.code}&key=${order.access_key}`
 
-    if (!customer_name || !customer_email || !address || !city || !items || !items.length) {
-      return res.status(400).json({ error: 'Customer details, shipping address, and cart items are required.' });
-    }
-
-    if (isSupabaseConfigured()) {
-      const { data: newOrder, error } = await supabase
-        .from('orders')
-        .insert([{
-          user_id: user_id || null,
-          customer_name,
-          customer_email,
-          customer_phone: customer_phone || null,
-          address,
-          city,
-          items_json: items,
-          total_amount: Number(total_amount),
-          packaging_type: packaging_type || 'linen',
-          gift_note: gift_note || null,
-          payment_method: payment_method || 'bkash',
-          status: 'confirmed'
-        }])
-        .select()
-        .single();
-
-      if (error) {
-        console.error('Supabase order insert error:', error);
-        // If schema doesn't yet have newly added optional fields, fallback insert core columns
-        const { data: fallbackOrder, error: fbError } = await supabase
-          .from('orders')
-          .insert([{
-            user_id: user_id || null,
-            customer_name,
-            customer_email,
-            address,
-            city,
-            items_json: items,
-            total_amount: Number(total_amount),
-            status: 'confirmed'
-          }])
-          .select()
-          .single();
-
-        if (fbError) throw fbError;
-        return res.status(201).json({
-          message: 'Order placed successfully! Thank you for supporting independent artisans.',
-          order: {
-            id: fallbackOrder.id,
-            customer_name: fallbackOrder.customer_name,
-            customer_email: fallbackOrder.customer_email,
-            total_amount: Number(fallbackOrder.total_amount),
-            status: fallbackOrder.status,
-            created_at: fallbackOrder.created_at
-          }
-        });
-      }
-
-      return res.status(201).json({
-        message: 'Order placed successfully! Thank you for supporting independent artisans.',
-        order: {
-          id: newOrder.id,
-          customer_name: newOrder.customer_name,
-          customer_email: newOrder.customer_email,
-          total_amount: Number(newOrder.total_amount),
-          status: newOrder.status,
-          created_at: newOrder.created_at
-        }
-      });
-    }
-
-    // Fallback SQLite
-    const insert = db.prepare(`
-      INSERT INTO orders (user_id, customer_name, customer_email, customer_phone, address, city, items_json, total_amount, packaging_type, gift_note, payment_method, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed')
-    `);
-
-    const result = insert.run(
-      user_id || null,
-      customer_name,
-      customer_email,
-      customer_phone || null,
-      address,
-      city,
-      JSON.stringify(items),
-      Number(total_amount),
-      packaging_type || 'linen',
-      gift_note || null,
-      payment_method || 'bkash'
-    );
-
-    const orderId = Number(result.lastInsertRowid);
-
-    res.status(201).json({
-      message: 'Order placed successfully! Thank you for supporting independent artisans.',
-      order: {
-        id: orderId,
-        customer_name,
-        customer_email,
-        total_amount,
-        status: 'confirmed',
-        created_at: new Date().toISOString()
-      }
-    });
-  } catch (err) {
-    console.error('Order creation error:', err);
-    res.status(500).json({ error: 'Failed to place order.' });
+  /** The owner, a guest with the secret link, and nobody else. Others learn nothing about the order. */
+  async function mine(req) {
+    const order = await db.get('SELECT * FROM orders WHERE code = ?', [text(req.params.code, 'Order', { max: 30 }).toUpperCase()])
+    const key = req.get('x-order-key')
+    if (!order || !((req.user && order.user_id === req.user.id) || same(order.access_key, key))) throw new Refused(404, 'Order not found.')
+    return order
   }
-});
 
-// GET /api/orders (Orders list)
-router.get('/', async (req, res) => {
-  try {
-    const { email } = req.query;
+  router.get('/delivery', route(() => ({ districts: Object.entries(DISTRICTS).map(([name, days]) => ({ name, days })) })))
 
-    if (isSupabaseConfigured()) {
-      let query = supabase.from('orders').select('*').order('id', { ascending: false }).limit(20);
-      if (email) {
-        query = query.eq('customer_email', email);
-      }
-      const { data: orders, error } = await query;
-      if (error) throw error;
+  router.post('/quote', limit('requests', 300, 600), route(async (req) => {
+    const { lines, ...cost } = await quote(db, config, {
+      items: req.body.items, coupon: req.body.coupon,
+      contact: { phone: req.body.phone && phone(req.body.phone), email: req.body.email && email(req.body.email) },
+    })
+    return { ...cost, prices: lines.map(({ product_id, price_taka }) => ({ id: product_id, price_taka })) }
+  }))
 
-      const parsed = (orders || []).map(o => ({
-        ...o,
-        items: Array.isArray(o.items_json) ? o.items_json : JSON.parse(o.items_json || '[]')
-      }));
+  router.post('/', limit('orders', 30, 3600), route(async (req, res) => {
+    await dropUnpaid(db)
+    const order = await placeOrder(db, config, req.body, req.user)
+    const view = await orderView(db, order)
+    let pay_url = null
+    if (order.payment_method === 'card') pay_url = await openPayment(req, order, view)
+    const sent = await mail.send(order.customer_email, `Your order ${order.code}`,
+      `Hello ${order.customer_name},\n\nthank you for your order.\n\n${view.items.map((i) => `${i.quantity} x ${i.name}: ৳${i.price_taka * i.quantity}`).join('\n')}\n\nTotal: ৳${order.total_taka}\n` +
+      (config.siteUrl ? `\nFollow it here: ${config.siteUrl}${linkOf(order)}\n` : ''))
+    res.status(201)
+    return { order: view, key: order.access_key, pay_url, mail_sent: sent }
+  }))
 
-      return res.json({ orders: parsed });
+  async function openPayment(req, order, view) {
+    const site = config.siteUrl || `${req.protocol}://${req.get('host')}`
+    try {
+      return await gateway.open(order, view.items, site)
+    } catch (error) {
+      console.error(error.message)
+      return null
     }
-
-    // Fallback SQLite
-    let sql = 'SELECT * FROM orders';
-    const params = [];
-
-    if (email) {
-      sql += ' WHERE customer_email = ?';
-      params.push(email);
-    }
-
-    sql += ' ORDER BY id DESC LIMIT 20';
-    const orders = db.prepare(sql).all(...params);
-
-    const parsedOrders = orders.map(o => ({
-      ...o,
-      items: JSON.parse(o.items_json || '[]')
-    }));
-
-    res.json({ orders: parsedOrders });
-  } catch (err) {
-    console.error('Orders fetch error:', err);
-    res.status(500).json({ error: 'Failed to fetch orders.' });
   }
-});
 
-// POST /api/orders/validate-coupon
-router.post('/validate-coupon', (req, res) => {
-  try {
-    const { code, subtotal } = req.body;
-    if (!code) {
-      return res.status(400).json({ error: 'Promo code is required.' });
+  router.get('/', auth.needed, route(async (req) => {
+    const orders = await db.all('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 100', [req.user.id])
+    return { orders: await Promise.all(orders.map((order) => orderView(db, order))) }
+  }))
+
+  /** For guests who lost their link: number of the order and the mobile number together. */
+  router.post('/find', limit('searches', 8, 900), route(async (req) => {
+    const order = await db.get('SELECT * FROM orders WHERE code = ? AND customer_phone = ?', [text(req.body.code, 'Order number', { max: 30 }).toUpperCase(), phone(req.body.phone)])
+    if (!order) throw new Refused(404, 'No order fits this number and mobile number.')
+    return { order: await orderView(db, order), key: order.access_key }
+  }))
+
+  router.get('/:code', limit('searches', 200, 600), route(async (req) => ({ order: await orderView(db, await mine(req)) })))
+
+  router.post('/:code/cancel', route(async (req) => {
+    const order = await mine(req)
+    await moveOrder(db, order.id, 'cancelled', { note: 'Cancelled by the customer', from: ['placed', 'confirmed'] })
+    return { order: await orderView(db, await mine(req)) }
+  }))
+
+  /** bKash and Nagad: the customer sends the money and tells the number of the transfer. */
+  router.post('/:code/paid', limit('payments', 10, 900), route(async (req) => {
+    const order = await mine(req)
+    if (!['bkash', 'nagad'].includes(order.payment_method) || order.status !== 'placed' || order.payment_status === 'paid') throw new Refused(409, 'Nothing has to be paid here.')
+    const reference = text(req.body.reference, 'Transaction ID', { max: 40, min: 6 }).toUpperCase()
+    if (!/^[A-Z0-9]+$/.test(reference)) throw new Refused(400, 'A transaction ID has only letters and digits.')
+    if (await db.get('SELECT 1 AS yes FROM orders WHERE payment_ref = ? AND id <> ?', [reference, order.id])) throw new Refused(409, 'This transaction ID was already used for another order.')
+    await db.run("UPDATE orders SET payment_ref = ?, payment_status = 'submitted' WHERE id = ?", [reference, order.id])
+    return { order: await orderView(db, await mine(req)) }
+  }))
+
+  router.post('/:code/pay', limit('payments', 10, 900), route(async (req) => {
+    const order = await mine(req)
+    if (order.payment_method !== 'card' || order.status !== 'placed' || order.payment_status === 'paid') throw new Refused(409, 'Nothing has to be paid here.')
+    const pay_url = await openPayment(req, order, await orderView(db, order))
+    if (!pay_url) throw new Refused(502, 'The payment page cannot be reached. Please try again.')
+    return { pay_url }
+  }))
+  return router
+}
+
+/** SSLCommerz sends the browser back with a form, and tells the server itself through /ipn. */
+export function paymentRoutes({ db, gateway }) {
+  const router = Router()
+  router.use(express.urlencoded({ extended: false, limit: '50kb' }))
+
+  async function settle(body) {
+    const order = await db.get("SELECT * FROM orders WHERE code = ? AND payment_method = 'card'", [String(body?.tran_id || '')])
+    if (!order || !gateway || !body.val_id) return order
+    const paid = await gateway.check(String(body.val_id))
+    if (paid && paid.code === order.code && paid.currency === 'BDT' && Math.abs(paid.amount - order.total_taka) < 0.01) {
+      await markPaid(db, order.id, paid.reference)
+    } else {
+      console.error(`Payment for ${order.code} was not accepted`)
     }
-
-    const cleanCode = code.trim().toUpperCase();
-    const currentSubtotal = Number(subtotal) || 0;
-
-    const couponRules = {
-      NASHWA10: {
-        code: 'NASHWA10',
-        type: 'percentage',
-        value: 10,
-        description: '10% Welcome to Nashwa Craft Circle',
-        minSpend: 0
-      },
-      BANGLA10: {
-        code: 'BANGLA10',
-        type: 'percentage',
-        value: 10,
-        description: '10% Bengal Artisan Heritage Celebration',
-        minSpend: 0
-      },
-      HERITAGE20: {
-        code: 'HERITAGE20',
-        type: 'percentage',
-        value: 20,
-        description: '20% Master Craftsman Guild Special',
-        minSpend: 25
-      },
-      SLOWCRAFT: {
-        code: 'SLOWCRAFT',
-        type: 'shipping',
-        value: 1.0,
-        description: 'Complimentary 64-District Express Courier (৳120 Waived)',
-        minSpend: 0
-      },
-      GROWTH15: {
-        code: 'GROWTH15',
-        type: 'percentage',
-        value: 15,
-        description: '15% Patron of the Slow Arts Discount',
-        minSpend: 20
-      }
-    };
-
-    const coupon = couponRules[cleanCode];
-
-    if (!coupon) {
-      return res.status(404).json({ error: 'Invalid or expired promotional code. Try NASHWA10 or BANGLA10.' });
-    }
-
-    if (currentSubtotal < coupon.minSpend) {
-      return res.status(400).json({
-        error: `Code ${cleanCode} requires a minimum order of $${coupon.minSpend.toFixed(2)}.`
-      });
-    }
-
-    let discountAmount = 0;
-    if (coupon.type === 'percentage') {
-      discountAmount = (currentSubtotal * coupon.value) / 100;
-    } else if (coupon.type === 'fixed') {
-      discountAmount = Math.min(coupon.value, currentSubtotal);
-    } else if (coupon.type === 'shipping') {
-      discountAmount = coupon.value;
-    }
-
-    res.json({
-      valid: true,
-      code: coupon.code,
-      type: coupon.type,
-      discount_amount: Number(discountAmount.toFixed(2)),
-      description: coupon.description
-    });
-  } catch (err) {
-    console.error('Coupon error:', err);
-    res.status(500).json({ error: 'Failed to validate promo code.' });
+    return order
   }
-});
 
-// GET /api/orders/:id/track
-router.get('/:id/track', async (req, res) => {
-  try {
-    const orderId = req.params.id;
-    let order = null;
-
-    if (isSupabaseConfigured()) {
-      const { data, error } = await supabase.from('orders').select('*').eq('id', orderId).maybeSingle();
-      if (!error && data) {
-        order = data;
-      }
-    }
-
-    if (!order) {
-      order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-    }
-
-    if (!order) {
-      return res.status(404).json({ error: 'Order not found.' });
-    }
-
-    const orderDate = new Date(order.created_at || Date.now());
-    const trackingCode = `BD-${(Number(orderId) * 31415 + 10420).toString().slice(0, 8)}`;
-
-    const formatOffset = (days) => {
-      const d = new Date(orderDate);
-      d.setDate(d.getDate() + days);
-      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    };
-
-    const trackingData = {
-      order_id: Number(orderId),
-      tracking_number: trackingCode,
-      carrier: 'Nashwa Express Logistics (Steadfast & Pathao 64 Districts)',
-      estimated_delivery: formatOffset(2),
-      current_status: 'Hand-Packaged & Wax-Sealed by Bengal Guild',
-      destination: `${order.city || 'Dhaka'}, Bangladesh`,
-      milestones: [
-        {
-          step: 1,
-          name: 'Order Placed & Artisan Guild Notified',
-          timestamp: formatOffset(0),
-          status: 'completed',
-          location: 'Nashwa Artisan Ledger (Dhaka)'
-        },
-        {
-          step: 2,
-          name: 'Handcrafted & Packed in Golden Jute / Heirloom Box',
-          timestamp: formatOffset(1),
-          status: 'completed',
-          location: 'Master Atelier (Sylhet / Dhamrai / Sundarbans)'
-        },
-        {
-          step: 3,
-          name: 'Central Quality & Authenticity Wax Seal Applied',
-          timestamp: formatOffset(1),
-          status: 'current',
-          location: 'Nashwa Inspection & Curation Hub (Tejgaon, Dhaka)'
-        },
-        {
-          step: 4,
-          name: 'Handed to Courier for 64-District Transit',
-          timestamp: formatOffset(2),
-          status: 'pending',
-          location: 'Steadfast / Pathao Express Dispatch'
-        },
-        {
-          step: 5,
-          name: 'Delivered to Recipient Doorstep',
-          timestamp: formatOffset(2),
-          status: 'pending',
-          location: `${order.address}, ${order.city}`
-        }
-      ]
-    };
-
-    res.json(trackingData);
-  } catch (err) {
-    console.error('Order tracking error:', err);
-    res.status(500).json({ error: 'Failed to retrieve tracking details.' });
-  }
-});
-
-export default router;
+  router.post('/sslcommerz/return', async (req, res) => {
+    // Without the key: this address could be called by anybody who knows an order number.
+    const order = await settle(req.body).catch((error) => console.error('Payment check failed:', error.message))
+    res.redirect(303, order ? `/?order=${encodeURIComponent(order.code)}` : '/')
+  })
+  router.post('/sslcommerz/ipn', route(async (req) => {
+    await settle(req.body)
+    return { ok: true }
+  }))
+  return router
+}

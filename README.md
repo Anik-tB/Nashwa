@@ -1,101 +1,85 @@
-# NASHWA (নাসওয়া) — The Path to Growth
-### Ultra-Luxury Artisan Heritage E-Commerce & Academy (Bangladesh Edition)
+# Nashwa
 
-> *“Crafted by Living Hands. Dedicated to the Slow Arts & Generational Heritage of Bengal.”*
+A shop for handmade things from Bangladesh, with courses and gatherings, in English and Bangla.
 
----
+React and Vite in front, Express behind, SQLite or PostgreSQL below.
 
-## 🏛️ Project Overview
-**Nashwa** is a production-tier luxury artisan marketplace connecting discerning patrons with master craftsmen across Bangladesh:
-- **Sylhet Agarwood & Dehn Al-Oud Distillers** (Barlekha, Moulvibazar)
-- **Dhamrai Lost-Wax Bell-Metal & Brass Guild** (Dhamrai, Dhaka)
-- **Sundarbans Wild Khalisha Blossom Honey & Apiary** (Sundarbans Biosphere Reserve)
-- **Sonargaon Jamdani & Tangail Desi Cotton Khadi Guild** (Tangail & Sonargaon)
-- **Bijoypur Lalmai White Clay & Terracotta Studio** (Comilla)
-- **Natore Wooden Ghani Cold-Pressed Mustard & Kalonji Oil** (Natore)
+![The shop](docs/shop.png)
 
----
+## Try it
 
-## 💎 Production Features
-1. **Bangladesh Domestic Commerce Engine**:
-   - **Default Currency**: Bangladeshi Taka (৳ BDT) with South Asian numbering (`৳7,800`, `৳1,20,000`).
-   - **Payment Gateways**: Dedicated selectors for **bKash (বিকাশ)**, **Nagad (নগদ)**, **Cards / Bank (SSLCommerz)**, and **Cash on Delivery (ক্যাশ অন ডেলিভারি)**.
-   - **64-District Courier Logistics**: Real-time integration options for Steadfast, Pathao, and eCourier with Dhaka 24h Express and nationwide delivery.
-   - **Recipient BD Mobile Verification**: Mandated 11-digit `01XXXXXXXXX` phone validation with SMS/OTP readiness.
-   - **Complimentary Golden Jute Packaging**: Hand-wrapped in organic raw golden jute cloth, Bengal muslin, and sealed with traditional red lac wax.
+Needs Node.js 22.13 or newer.
 
-2. **Google OAuth & Real Gmail Authentication**:
-   - Google 1-Click Sign-In via Supabase Auth.
-   - Passwordless Magic Link email authentication with direct "Open Gmail Inbox ↗" deep-link.
-   - 5-Tier Password Strength Meter (Weak -> Artisan Shield).
-   - Brute-force security lock (30s lock after 5 failed attempts).
-
-3. **Master Artisan Provenance & Quality Traceability**:
-   - **Certificate of Authenticity Modal**: Batch tracking codes (`BD-2026-XXXX`), material purity verification, craft methodology, and fair artisan living wage certification.
-   - **Recently Admired Works**: LocalStorage-persisted carousel tracking recently viewed pieces.
-   - **Patron Guild Dashboard**: Loyalty tiers (*Apprentice Patron*, *Artisan Fellow*, *Grand Guild Patron*), patron points, order ledger, and security controls.
-
----
-
-## 🚀 Technology Stack
-- **Frontend**: React 19, Vite 6, TailwindCSS 4, `@mynaui/icons-react`
-- **Backend**: Express.js (Node 20+), REST API
-- **Cloud Database**: **Supabase PostgreSQL 15+** with Row Level Security (RLS) & Triggers
-- **Local Fallback DB**: `better-sqlite3` (auto-detects Supabase connectivity; seamless offline mode)
-
----
-
-## 🛠️ Environment Configuration
-
-### Root `.env` (Backend):
-```env
-PORT=5000
-NODE_ENV=development
-SUPABASE_URL=https://kdhlmxaekrgyfssyztun.supabase.co
-SUPABASE_ANON_KEY=your_anon_key
-SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
-JWT_SECRET=nashwa_artisan_secret_production_key_2026
-```
-
-### `frontend/.env`:
-```env
-VITE_SUPABASE_URL=https://kdhlmxaekrgyfssyztun.supabase.co
-VITE_SUPABASE_ANON_KEY=your_anon_key
-```
-
----
-
-## 📦 Quick Start
-
-### 1. Install Dependencies
 ```bash
 npm install
-cd frontend && npm install && cd ..
+npm run demo
 ```
 
-### 2. Verify Supabase Cloud Connection
+Open <http://localhost:5000>. The demo has a sample catalogue and two accounts, `demo@nashwa.test` and `admin@nashwa.test`, both with the password `nashwa-demo`.
+
+To work on it, use `npm run dev` and open <http://localhost:5173>.
+
+## What it does
+
+**For customers**
+
+- Search, categories, workshops, saved pieces, addresses that can be shared
+- Order with or without an account. A guest finds the order again with its number and mobile number
+- Cash on delivery, bKash and Nagad with a transaction ID, cards through SSLCommerz
+- Follow, cancel and print an order
+- Reviews only by people who received the piece
+- Seats in courses and gatherings, with a waiting list and a calendar file
+- Account with address, points, password change, sign-out of other devices, and deletion
+
+**For the shop team** (`/?page=admin`)
+
+- What has to be done today, sales of the last 30 days, best sellers, low stock
+- Orders step by step: check the payment, confirm, pack, send, deliver, cancel, pay back
+- Products with picture upload, workshops, courses, gatherings, discount codes
+- Questions, reviews, bookings, and lists as CSV
+
+## Make somebody an admin
+
+The person makes an account on the page first. Then:
+
 ```bash
-node database/test_supabase.js
+npm run admin -- somebody@example.com            # add
+npm run admin -- somebody@example.com --remove   # take away
 ```
 
-### 3. Seed Local Fallback SQLite (Optional)
+## Put it online
+
+All settings are explained in [`.env.example`](.env.example).
+
+- **Own server:** `npm install`, `npm run build`, `NODE_ENV=production npm start` behind a proxy with https. Set `TRUST_PROXY=1` and `SITE_URL`.
+- **Vercel:** set `DATABASE_URL` to a PostgreSQL database first. Without it the server does not start, because Vercel keeps no files.
+
+The tables are made at the start.
+
+### Coming from version 1
+
+Make a backup of the database, then set `DATABASE_URL` and start the server. Tables, orders and accounts stay. Prices change from dollars to taka (120 for one), and every product that was in stock gets 10 pieces: please correct them in the admin pages. Old reviews are hidden, because nobody knows who wrote them.
+
+Replace the Supabase keys that version 1 used, before the new version goes online. The new version needs only the public one.
+
+## How it is kept safe
+
+- Prices, discounts, delivery and stock are worked out on the server, in one transaction for each order
+- An order opens only for its account or with its secret key
+- A payment counts only after SSLCommerz, or somebody from the team, has confirmed it
+- Row level security is on for all tables and there are no policies, so the public Supabase key reads nothing
+- Session cookies cannot be read by scripts, passwords are stored with bcrypt, tries are limited
+
+The limits for tries are kept in memory. With several servers, each one counts for itself.
+
+## Tests
+
 ```bash
-node database/seed.js --force
+npm test        # SQLite
+npm run lint
+
+docker run -d --rm --name nashwa_test -e POSTGRES_PASSWORD=test -p 127.0.0.1:55433:5432 postgres:16-alpine
+TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres node --test --test-concurrency=1 tests/*.test.js
 ```
 
-### 4. Run Development Servers
-```bash
-# Terminal 1: Backend API (Port 5000)
-npm run dev
-
-# Terminal 2: Frontend Vite (Port 5173)
-cd frontend && npm run dev
-```
-
----
-
-## 📜 Database Schema & Triggers
-The comprehensive schema is available in [`database/supabase_schema.sql`](./database/supabase_schema.sql):
-- Automatic Google OAuth user synchronization (`handle_new_user` trigger).
-- Dynamic product rating & review aggregations (`update_product_rating_on_review` trigger).
-- Row Level Security (RLS) policies for user privacy.
+The second run empties the database it is given, and also tests the upgrade from version 1.

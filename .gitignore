@@ -28,3 +28,6 @@ dist-ssr
 *.sln
 *.sw?
 .aidbg/
+
+# SQLite file of the shop
+/data/
